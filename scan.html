@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Potvrdenie zásielky – blockchain</title>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #f3f4f6; color: #111827; }
+  main { max-width: 440px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0 0 16px; }
+  .card { background: #fff; border-radius: 14px; padding: 20px; box-shadow: 0 2px 10px rgba(0,0,0,.06); }
+  label { display: block; font-size: 13px; color: #6b7280; margin: 14px 0 6px; }
+  input, select { width: 100%; padding: 12px; font-size: 16px; border: 1px solid #d1d5db; border-radius: 10px; }
+  button { width: 100%; margin-top: 20px; padding: 14px; font-size: 16px; font-weight: 600; border: 0; border-radius: 10px; background: #f6851b; color: #fff; }
+  button:disabled { opacity: .5; }
+  #msg { margin-top: 16px; font-size: 14px; line-height: 1.45; word-break: break-all; }
+  .ok { color: #047857; } .err { color: #b91c1c; }
+  small { color: #6b7280; }
+</style>
+</head>
+<body>
+<main>
+  <h1>📦 Potvrdenie zásielky</h1>
+  <div class="card">
+    <label for="sid">ID zásielky</label>
+    <input id="sid" placeholder="napr. PKG-001">
+
+    <label for="status">Stav</label>
+    <select id="status">
+      <option>PRIJATÉ</option>
+      <option>ODOSLANÉ</option>
+      <option>NA SKLADE</option>
+      <option>DORUČENÉ</option>
+      <option>POŠKODENÉ</option>
+    </select>
+
+    <label for="loc">Miesto</label>
+    <input id="loc" placeholder="napr. Sklad Košice">
+
+    <button id="btn">Potvrdiť a zapísať do blockchainu</button>
+    <p id="msg"></p>
+  </div>
+  <p><small>Sieť: Sepolia (testnet). Transakciu podpisuje MetaMask.</small></p>
+</main>
+
+<script>
+// ▼▼▼ SEM VLOŽ ADRESU KONTRAKTU Z REMIXU ▼▼▼
+const CONTRACT_ADDRESS = "0xD5Bb65ee7c95FdF4A86d638db293B3AA606d9b4d";
+// ▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲▲
+
+const SEPOLIA_CHAIN_ID = "0xaa36a7"; // 11155111
+const ABI = ["function logScan(string shipmentId, string status, string location) returns (uint256)"];
+
+const $ = (id) => document.getElementById(id);
+const msg = (html, cls = "") => { $("msg").className = cls; $("msg").innerHTML = html; };
+
+// Predvyplnenie z QR kódu: scan.html?id=PKG-001&status=PRIJATÉ&loc=Košice
+const params = new URLSearchParams(location.search);
+if (params.get("id")) $("sid").value = params.get("id");
+if (params.get("loc")) $("loc").value = params.get("loc");
+if (params.get("status")) {
+  const s = params.get("status");
+  const opt = [...$("status").options].find(o => o.text === s);
+  if (opt) opt.selected = true; else $("status").add(new Option(s, s, true, true));
+}
+
+$("btn").addEventListener("click", async () => {
+  const shipmentId = $("sid").value.trim();
+  const status = $("status").value;
+  const place = $("loc").value.trim();
+
+  if (!shipmentId) return msg("Zadaj ID zásielky.", "err");
+  if (!window.ethereum) {
+    return msg("MetaMask sa nenašiel. Otvor túto stránku v prehliadači v aplikácii MetaMask.", "err");
+  }
+  if (!CONTRACT_ADDRESS.startsWith("0x") || CONTRACT_ADDRESS.length !== 42) {
+    return msg("V súbore scan.html chýba adresa kontraktu (CONTRACT_ADDRESS).", "err");
+  }
+
+  $("btn").disabled = true;
+  try {
+    msg("Pripájam MetaMask…");
+    await window.ethereum.request({ method: "eth_requestAccounts" });
+
+    const chainId = await window.ethereum.request({ method: "eth_chainId" });
+    if (chainId !== SEPOLIA_CHAIN_ID) {
+      msg("Prepínam sieť na Sepolia…");
+      await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA_CHAIN_ID }] });
+    }
+
+    const provider = new ethers.BrowserProvider(window.ethereum);
+    const signer = await provider.getSigner();
+    const contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
+
+    msg("Potvrď transakciu v MetaMasku…");
+    const tx = await contract.logScan(shipmentId, status, place);
+    msg(`Odoslané, čakám na potvrdenie bloku…<br><small>${tx.hash}</small>`);
+    const receipt = await tx.wait();
+
+    msg(`✅ Zapísané do blockchainu (blok ${receipt.blockNumber}).<br>
+         <a href="https://sepolia.etherscan.io/tx/${tx.hash}" target="_blank">Pozrieť na Etherscan</a>`, "ok");
+  } catch (e) {
+    const text = e?.shortMessage || e?.info?.error?.message || e?.message || String(e);
+    msg("❌ Chyba: " + text, "err");
+  } finally {
+    $("btn").disabled = false;
+  }
+});
+</script>
+</body>
+</html>
