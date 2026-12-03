@@ -42,7 +42,7 @@
     <button id="btn">Potvrdiť a zapísať do blockchainu</button>
     <p id="msg"></p>
   </div>
-  <p><small>Sieť: Sepolia (testnet). Transakciu podpisuje MetaMask.</small></p>
+  <p><small>Sieť: Sepolia (testnet). Transakciu podpisuje MetaMask. · verzia 3</small></p>
 </main>
 
 <script>
@@ -91,7 +91,16 @@ $("btn").addEventListener("click", async () => {
     }
 
     // Priamy request do MetaMasku (spoľahlivejšie v mobilnej aplikácii)
-    const [from] = await window.ethereum.request({ method: "eth_requestAccounts" });
+    const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+    let from = Array.isArray(accounts) ? accounts[0] : accounts;
+    if (from && typeof from === "object") from = from.address;
+    if (!from) from = window.ethereum.selectedAddress;
+    if (!from) {
+      const list = await new ethers.BrowserProvider(window.ethereum).listAccounts();
+      from = list[0] && list[0].address;
+    }
+    if (typeof from === "string" && from.includes(":")) from = from.split(":").pop(); // CAIP formát
+    if (!from) throw new Error("MetaMask nevrátil adresu účtu. Odpoveď: " + JSON.stringify(accounts));
     const data = new ethers.Interface(ABI).encodeFunctionData("logScan", [shipmentId, status, place]);
 
     msg("Potvrď transakciu v MetaMasku…");
