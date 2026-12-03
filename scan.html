@@ -90,20 +90,31 @@ $("btn").addEventListener("click", async () => {
       await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA_CHAIN_ID }] });
     }
 
-    const provider = new ethers.BrowserProvider(window.ethereum);
-    const signer = await provider.getSigner();
-    const contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
+    // Priamy request do MetaMasku (spoľahlivejšie v mobilnej aplikácii)
+    const [from] = await window.ethereum.request({ method: "eth_accounts" });
+    const data = new ethers.Interface(ABI).encodeFunctionData("logScan", [shipmentId, status, place]);
 
     msg("Potvrď transakciu v MetaMasku…");
-    const tx = await contract.logScan(shipmentId, status, place);
-    msg(`Odoslané, čakám na potvrdenie bloku…<br><small>${tx.hash}</small>`);
-    const receipt = await tx.wait();
+    const hash = await window.ethereum.request({
+      method: "eth_sendTransaction",
+      params: [{ from, to: CONTRACT_ADDRESS, data, value: "0x0" }]
+    });
+    msg(`Odoslané, čakám na potvrdenie bloku…<br><small>${hash}</small>`);
 
-    msg(`✅ Zapísané do blockchainu (blok ${receipt.blockNumber}).<br>
-         <a href="https://sepolia.etherscan.io/tx/${tx.hash}" target="_blank">Pozrieť na Etherscan</a>`, "ok");
+    let receipt = null;
+    for (let i = 0; i < 60 && !receipt; i++) {
+      await new Promise(r => setTimeout(r, 3000));
+      receipt = await window.ethereum.request({ method: "eth_getTransactionReceipt", params: [hash] });
+    }
+    if (!receipt) throw new Error("Transakcia zatiaľ nebola potvrdená – skontroluj Etherscan.");
+    if (receipt.status !== "0x1") throw new Error("Transakcia zlyhala (status 0).");
+
+    msg(`✅ Zapísané do blockchainu (blok ${parseInt(receipt.blockNumber, 16)}).<br>
+         <a href="https://sepolia.etherscan.io/tx/${hash}" target="_blank">Pozrieť na Etherscan</a>`, "ok");
   } catch (e) {
-    const text = e?.shortMessage || e?.info?.error?.message || e?.message || String(e);
-    msg("❌ Chyba: " + text, "err");
+    if (e?.code === 4001) return msg("❌ Transakcia bola zamietnutá v MetaMasku.", "err");
+    const text = e?.shortMessage || e?.data?.message || e?.info?.error?.message || e?.message || JSON.stringify(e);
+    msg("❌ Chyba: " + text + (e?.code ? ` (kód ${e.code})` : ""), "err");
   } finally {
     $("btn").disabled = false;
   }
