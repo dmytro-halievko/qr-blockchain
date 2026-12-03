@@ -91,7 +91,7 @@ $("btn").addEventListener("click", async () => {
     }
 
     // Priamy request do MetaMasku (spoľahlivejšie v mobilnej aplikácii)
-    const [from] = await window.ethereum.request({ method: "eth_accounts" });
+    const [from] = await window.ethereum.request({ method: "eth_requestAccounts" });
     const data = new ethers.Interface(ABI).encodeFunctionData("logScan", [shipmentId, status, place]);
 
     msg("Potvrď transakciu v MetaMasku…");
