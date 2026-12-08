@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overenie zásielky – blockchain</title>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #f3f4f6; color: #111827; }
+  main { max-width: 520px; margin: 0 auto; padding: 24px 16px 40px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #6b7280; font-size: 14px; margin: 0 0 16px; }
+  .badge { display: inline-block; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; border-radius: 999px; padding: 4px 10px; font-size: 13px; font-weight: 600; }
+  .card { background: #fff; border-radius: 14px; padding: 16px; box-shadow: 0 2px 10px rgba(0,0,0,.06); margin-top: 12px; }
+  .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  .st { font-weight: 700; font-size: 17px; }
+  .st.PRIJATÉ { color: #047857; } .st.ODOSLANÉ { color: #1d4ed8; } .st.DORUČENÉ { color: #7c3aed; } .st.POŠKODENÉ { color: #b91c1c; }
+  .meta { color: #6b7280; font-size: 13px; margin-top: 6px; line-height: 1.5; word-break: break-all; }
+  .meta b { color: #374151; font-weight: 600; }
+  a { color: #1d4ed8; }
+  .tools { display: flex; gap: 8px; margin-top: 16px; }
+  input { flex: 1; padding: 11px; font-size: 16px; border: 1px solid #d1d5db; border-radius: 10px; }
+  button { padding: 11px 14px; font-size: 15px; font-weight: 600; border: 0; border-radius: 10px; background: #111827; color: #fff; }
+  #msg { margin-top: 14px; font-size: 14px; color: #6b7280; }
+  .err { color: #b91c1c !important; }
+  footer { margin-top: 24px; font-size: 12px; color: #6b7280; line-height: 1.5; word-break: break-all; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🔎 Overenie zásielky</h1>
+  <p class="sub" id="sub">História zásielky načítaná priamo z blockchainu (len na čítanie, bez MetaMasku).</p>
+
+  <div class="tools">
+    <input id="q" placeholder="ID zásielky, napr. PKG-003 (prázdne = všetky)">
+    <button id="go">Hľadať</button>
+  </div>
+
+  <p id="msg">Načítavam…</p>
+  <div id="list"></div>
+
+  <footer id="foot"></footer>
+</main>
+
+<script>
+const CONTRACT_ADDRESS = "0xD5Bb65ee7c95FdF4A86d638db293B3AA606d9b4d";
+const DEPLOY_BLOCK = 12259863;
+// Viac verejných uzlov Sepolia – ak jeden neodpovie, skúsi sa ďalší
+const RPCS = [
+  "https://ethereum-sepolia-rpc.publicnode.com",
+  "https://sepolia.gateway.tenderly.co",
+  "https://sepolia.drpc.org"
+];
+const LOGS_RPC = "https://sepolia.gateway.tenderly.co"; // len na odkazy na transakcie
+
+const iface = new ethers.Interface([
+  "function recordsCount() view returns (uint256)",
+  "function records(uint256) view returns (string shipmentId, string status, string location, address actor, uint256 timestamp)",
+  "event Scan(uint256 indexed recordId, address indexed actor, string shipmentId, string status, string location, uint256 timestamp)"
+]);
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function rpcCall(url, method, params) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: ctl.signal });
+    const j = await r.json();
+    if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
+    return j.result;
+  } finally { clearTimeout(t); }
+}
+
+async function rpc(method, params) {
+  let last;
+  for (const url of RPCS) {
+    try { return await rpcCall(url, method, params); } catch (e) { last = e; }
+  }
+  throw last;
+}
+
+async function read(fn, args = []) {
+  const data = iface.encodeFunctionData(fn, args);
+  const res = await rpc("eth_call", [{ to: CONTRACT_ADDRESS, data }, "latest"]);
+  return iface.decodeFunctionResult(fn, res);
+}
+
+async function txLinks() {
+  // Voliteľné: hash transakcie ku každému záznamu (z udalostí Scan)
+  try {
+    const logs = await rpcCall(LOGS_RPC, "eth_getLogs", [{ address: CONTRACT_ADDRESS,
+      fromBlock: "0x" + DEPLOY_BLOCK.toString(16), toBlock: "latest", topics: [iface.getEvent("Scan").topicHash] }]);
+    const map = {};
+    for (const l of logs) map[Number(BigInt(l.topics[1]))] = { tx: l.transactionHash, block: parseInt(l.blockNumber, 16) };
+    return map;
+  } catch (e) { return {}; }
+}
+
+async function load() {
+  const want = $("q").value.trim().toUpperCase();
+  $("msg").className = ""; $("msg").textContent = "Načítavam z blockchainu…";
+  $("list").innerHTML = "";
+  try {
+    const [count] = await read("recordsCount");
+    const n = Number(count);
+    const recs = await Promise.all([...Array(n).keys()].map(async i => {
+      const r = await read("records", [i]);
+      return { i, id: r[0], status: r[1], loc: r[2], actor: r[3], ts: Number(r[4]) };
+    }));
+    const links = await txLinks();
+    const blockHex = await rpc("eth_blockNumber", []);
+
+    const shown = recs.filter(r => !want || r.id.toUpperCase() === want).reverse(); // najnovšie hore
+    $("sub").innerHTML = want
+      ? `História zásielky <b>${esc(want)}</b> – načítaná priamo z blockchainu.`
+      : "Všetky záznamy v kontrakte – načítané priamo z blockchainu.";
+
+    if (!shown.length) {
+      $("msg").innerHTML = `Pre zásielku <b>${esc(want)}</b> sa v blockchaine nenašiel žiadny záznam.`;
+    } else {
+      $("msg").innerHTML = `<span class="badge">✓ Overené v sieti Sepolia</span> &nbsp;${shown.length} záznam(ov) · aktuálny blok ${parseInt(blockHex, 16)}`;
+    }
+
+    $("list").innerHTML = shown.map(r => {
+      const d = new Date(r.ts * 1000).toLocaleString("sk-SK", { timeZone: "Europe/Bratislava" });
+      const L = links[r.i];
+      const tx = L ? `<br><b>Transakcia:</b> <a href="https://sepolia.etherscan.io/tx/${L.tx}" target="_blank">${L.tx.slice(0, 10)}…${L.tx.slice(-6)}</a> (blok ${L.block})` : "";
+      return `<div class="card">
+        <div class="row"><span class="st ${esc(r.status)}">${esc(r.status)}</span><span>${esc(r.id)}</span></div>
+        <div class="meta"><b>Miesto:</b> ${esc(r.loc || "—")}<br>
+          <b>Čas:</b> ${d}<br>
+          <b>Potvrdil (peňaženka):</b> ${r.actor.slice(0, 6)}…${r.actor.slice(-4)}<br>
+          <b>Záznam č.:</b> ${r.i}${tx}</div>
+      </div>`;
+    }).join("");
+  } catch (e) {
+    $("msg").className = "err";
+    $("msg").textContent = "Nepodarilo sa načítať údaje z blockchainu: " + (e.message || e) + ". Skúste obnoviť stránku.";
+  }
+}
+
+const p = new URLSearchParams(location.search);
+if (p.get("id")) $("q").value = p.get("id");
+$("go").addEventListener("click", () => {
+  const v = $("q").value.trim();
+  history.replaceState(null, "", v ? "?id=" + encodeURIComponent(v) : location.pathname);
+  load();
+});
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") $("go").click(); });
+
+$("foot").innerHTML = `Smart kontrakt ShipmentLog: <a href="https://sepolia.etherscan.io/address/${CONTRACT_ADDRESS}" target="_blank">${CONTRACT_ADDRESS}</a><br>
+  Sieť: Ethereum Sepolia (testnet). Údaje sa čítajú cez verejný uzol (eth_call), nie z databázy – nedajú sa dodatočne zmeniť.`;
+load();
+</script>
+</body>
+</html>
